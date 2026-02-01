@@ -1,0 +1,230 @@
+@inject IGameStateService GameState
+@inject IGameHubService GameHub
+@inject IJSRuntime JS
+
+<div class="game-container">
+    <!-- Header with Round Info -->
+    <div class="game-header">
+        <div class="round-info">
+            <span class="text-muted text-sm">Round</span>
+            <span class="round-value">@GameState.CurrentRound / @(GameState.IsInfinite ? "∞" : GameState.TotalRounds.ToString())</span>
+        </div>
+        @if (GameState.IsInfinite && GameState.IsCreator)
+        {
+            <button class="btn btn-danger btn-sm"
+                    @onclick="EndGameAndVote"
+                    disabled="@IsEndingGame">
+                @if (IsEndingGame)
+                {
+                    <span class="loading-spinner-sm"></span>
+                }
+                else
+                {
+                    <span>END GAME</span>
+                }
+            </button>
+        }
+    </div>
+
+    <!-- Secret Word or Impostor Card -->
+    @if (GameState.IsImpostor)
+    {
+        <div class="impostor-card">
+            <div class="impostor-badge">YOU ARE THE IMPOSTOR</div>
+            @if (!string.IsNullOrEmpty(GameState.HintWord))
+            {
+                <div class="hint-section">
+                    <span class="hint-label">Hint:</span>
+                    <span class="hint-word">@GameState.HintWord</span>
+                </div>
+            }
+            <p class="impostor-tip text-muted text-sm mt-2">Try to blend in without knowing the word!</p>
+        </div>
+    }
+    else
+    {
+        <div class="secret-card">
+            <div class="secret-label">SECRET WORD</div>
+            <div class="secret-word">@GameState.SecretWord</div>
+        </div>
+    }
+
+    <!-- Current Turn Indicator -->
+    <div class="turn-indicator @(GameState.IsMyTurn ? "is-my-turn" : "")">
+        @if (GameState.IsMyTurn)
+        {
+            <span class="turn-badge">YOUR TURN</span>
+        }
+        else
+        {
+            <span class="turn-text">@GameState.CurrentPlayerTurn's turn</span>
+        }
+    </div>
+
+    <!-- Chat History -->
+    <div class="chat-container" id="chat-container">
+        @foreach (var message in GameState.ChatMessages)
+        {
+            <div class="chat-bubble @(message.Nickname == GameState.Nickname ? "is-mine" : "")">
+                <div class="chat-header">
+                    <span class="chat-name">@message.Nickname</span>
+                </div>
+                <div class="chat-word">@message.Word</div>
+            </div>
+        }
+    </div>
+
+    <!-- OpenAI Tips (always visible when available) -->
+    @if (GameState.LastValidation != null)
+    {
+        <div class="validation-feedback @(GameState.LastValidation.IsValid ? "is-valid" : "is-invalid")">
+            <div class="feedback-header">
+                @if (GameState.LastValidation.IsValid)
+                {
+                    <span class="feedback-icon">✓</span>
+                    <span class="feedback-title">Word Accepted!</span>
+                }
+                else
+                {
+                    <span class="feedback-icon">✗</span>
+                    <span class="feedback-title">Try Again</span>
+                }
+            </div>
+            <p class="feedback-text">@GameState.LastValidation.Explanation</p>
+        </div>
+    }
+
+    <!-- Word Input or Waiting Message -->
+    @if (GameState.IsMyTurn)
+    {
+        <div class="word-input-section">
+            <div class="input-row">
+                <input type="text"
+                       class="input-field flex-1"
+                       placeholder="Enter your word..."
+                       @bind="WordInput"
+                       @bind:event="oninput"
+                       @onkeypress="HandleKeyPress"
+                       disabled="@IsSubmitting"
+                       maxlength="@GameRules.MaxWordLength" />
+                <button class="btn btn-primary"
+                        disabled="@(!CanSubmit || IsSubmitting)"
+                        @onclick="SubmitWord">
+                    @if (IsSubmitting)
+                    {
+                        <span class="loading-spinner-sm"></span>
+                    }
+                    else
+                    {
+                        <span>SEND</span>
+                    }
+                </button>
+            </div>
+        </div>
+    }
+    else
+    {
+        <div class="waiting-turn">
+            <div class="loading-spinner-sm"></div>
+            <span class="text-muted ml-3">Waiting for @GameState.CurrentPlayerTurn...</span>
+        </div>
+    }
+</div>
+
+@code {
+    private string WordInput { get; set; } = "";
+    private bool IsSubmitting { get; set; } = false;
+    private bool IsEndingGame { get; set; } = false;
+    private int _lastMessageCount = 0;
+
+    private bool CanSubmit => !string.IsNullOrWhiteSpace(WordInput) && WordInput.Length >= 1;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        // Auto-scroll chat when new messages arrive
+        if (GameState.ChatMessages.Count != _lastMessageCount)
+        {
+            _lastMessageCount = GameState.ChatMessages.Count;
+            await JS.InvokeVoidAsync("scrollToBottom", "chat-container");
+        }
+    }
+
+    private async Task SubmitWord()
+    {
+        if (!CanSubmit || IsSubmitting) return;
+
+        IsSubmitting = true;
+        GameState.LastValidation = null;
+
+        try
+        {
+            var request = new SubmitWordRequest
+            {
+                SessionId = GameState.CurrentSession!.SessionId,
+                GameId = GameState.CurrentGameId!,
+                Nickname = GameState.Nickname!,
+                Word = WordInput.Trim()
+            };
+
+            var response = await GameHub.SubmitWordAsync(request);
+
+            // Set validation FIRST so it shows before any state change
+            GameState.LastValidation = response;
+
+            if (response.IsValid)
+            {
+                // Word accepted - add message to chat and advance turn locally
+                // (Server broadcasts to others, we handle our own state)
+                var chatMessage = new ChatMessage
+                {
+                    Nickname = GameState.Nickname!,
+                    Word = request.Word,
+                    IsValid = true,
+                    Explanation = response.Explanation
+                };
+                GameState.AddChatMessage(chatMessage);
+                GameState.AdvanceTurn();
+
+                // Clear input
+                WordInput = "";
+            }
+            // If invalid, keep input so player can modify
+        }
+        catch (Exception ex)
+        {
+            GameState.LastValidation = WordValidationResponse.Invalid($"Error: {ex.Message}");
+        }
+        finally
+        {
+            IsSubmitting = false;
+        }
+    }
+
+    private async Task HandleKeyPress(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" && CanSubmit && !IsSubmitting)
+        {
+            await SubmitWord();
+        }
+    }
+
+    private async Task EndGameAndVote()
+    {
+        if (IsEndingGame) return;
+
+        IsEndingGame = true;
+
+        try
+        {
+            await GameHub.EndRoundsAndVoteAsync(GameState.CurrentSession!.SessionId);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Error ending game: {ex.Message}");
+        }
+        finally
+        {
+            IsEndingGame = false;
+        }
+    }
+}

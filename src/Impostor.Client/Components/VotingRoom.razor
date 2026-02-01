@@ -1,0 +1,137 @@
+@inject IGameStateService GameState
+@inject IGameHubService GameHub
+
+<div class="game-container">
+    <!-- Header -->
+    <div class="game-header-center">
+        <h1 class="text-2xl font-display text-purple">VOTING TIME</h1>
+        <p class="text-muted text-sm mt-1">Who is the impostor?</p>
+    </div>
+
+    <!-- Chat History Review -->
+    <div class="card mb-4">
+        <div class="card-header">Words Submitted</div>
+        <div class="chat-review">
+            @foreach (var message in GameState.ChatMessages)
+            {
+                <div class="chat-review-item">
+                    <span class="review-name">@message.Nickname:</span>
+                    <span class="review-word">@message.Word</span>
+                </div>
+            }
+        </div>
+    </div>
+
+    <!-- Voting Grid -->
+    <div class="card mb-4">
+        <div class="card-header">Cast Your Vote</div>
+        <div class="voting-grid">
+            @foreach (var player in GameState.CurrentSession?.Players ?? new List<Player>())
+            {
+                @if (player.Nickname != GameState.Nickname) // Can't vote for yourself
+                {
+                    <button class="vote-card @(SelectedPlayer == player.Nickname ? "is-selected" : "") @(HasVoted ? "is-disabled" : "")"
+                            @onclick="() => SelectPlayer(player.Nickname)"
+                            disabled="@HasVoted">
+                        <div class="vote-avatar @GetAvatarColor(player.Nickname)">
+                            @GetInitial(player.Nickname)
+                        </div>
+                        <span class="vote-name">@player.Nickname</span>
+                        @if (SelectedPlayer == player.Nickname)
+                        {
+                            <span class="vote-check">✓</span>
+                        }
+                    </button>
+                }
+            }
+        </div>
+    </div>
+
+    <!-- Vote Button -->
+    @if (!HasVoted)
+    {
+        <button class="btn btn-primary btn-full"
+                disabled="@(string.IsNullOrEmpty(SelectedPlayer) || IsVoting)"
+                @onclick="SubmitVote">
+            @if (IsVoting)
+            {
+                <span>SUBMITTING...</span>
+            }
+            else
+            {
+                <span>CONFIRM VOTE</span>
+            }
+        </button>
+    }
+    else
+    {
+        <div class="voted-message">
+            <span class="text-cyan">✓</span>
+            <span class="text-muted ml-2">You voted for @SelectedPlayer</span>
+        </div>
+        <div class="waiting-message mt-4">
+            <div class="loading-spinner-sm"></div>
+            <span class="text-muted ml-3">Waiting for other votes...</span>
+        </div>
+    }
+
+    @if (!string.IsNullOrEmpty(ErrorMessage))
+    {
+        <div class="error-message mt-4">@ErrorMessage</div>
+    }
+</div>
+
+@code {
+    private string? SelectedPlayer { get; set; }
+    private bool IsVoting { get; set; } = false;
+    private bool HasVoted { get; set; } = false;
+    private string? ErrorMessage { get; set; }
+
+    private string GetInitial(string nickname)
+    {
+        return string.IsNullOrEmpty(nickname) ? "?" : nickname[0].ToString().ToUpper();
+    }
+
+    private string GetAvatarColor(string nickname)
+    {
+        var colors = new[] { "bg-blue", "bg-green", "bg-yellow", "bg-red", "bg-purple", "bg-pink" };
+        var hash = nickname.GetHashCode();
+        return colors[Math.Abs(hash) % colors.Length];
+    }
+
+    private void SelectPlayer(string nickname)
+    {
+        if (HasVoted) return;
+        SelectedPlayer = SelectedPlayer == nickname ? null : nickname;
+    }
+
+    private async Task SubmitVote()
+    {
+        if (string.IsNullOrEmpty(SelectedPlayer) || IsVoting || HasVoted) return;
+
+        IsVoting = true;
+        ErrorMessage = null;
+
+        try
+        {
+            var request = new VoteRequest
+            {
+                SessionId = GameState.CurrentSession!.SessionId,
+                GameId = GameState.CurrentGameId!,
+                VoterNickname = GameState.Nickname!,
+                VotedForNickname = SelectedPlayer
+            };
+
+            await GameHub.VoteAsync(request);
+            HasVoted = true;
+        }
+        catch (Exception ex)
+        {
+            ErrorMessage = ex.Message;
+        }
+        finally
+        {
+            IsVoting = false;
+        }
+    }
+}

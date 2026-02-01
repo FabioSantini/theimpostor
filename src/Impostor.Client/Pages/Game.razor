@@ -1,0 +1,358 @@
+@page "/game/{SessionId}/{GameId}"
+@inject ILocalStorageService LocalStorage
+@inject NavigationManager Navigation
+@inject IGameStateService GameState
+@inject IGameHubService GameHub
+@implements IDisposable
+
+<PageTitle>Game - The Impostor</PageTitle>
+
+<div class="page-content">
+    @if (IsLoading)
+    {
+        <div class="loading-state">
+            <div class="loading-spinner"></div>
+            <p class="text-muted mt-4">Loading game...</p>
+        </div>
+    }
+    else if (ErrorMessage != null)
+    {
+        <div class="error-state">
+            <div class="error-message mb-4">@ErrorMessage</div>
+            <button class="btn btn-primary" @onclick="GoHome">Go Home</button>
+        </div>
+    }
+    else
+    {
+        @switch (GameState.GameStatus)
+        {
+            case GameStatus.Waiting:
+                <WaitingRoom @key="@PlayerCount" />
+                break;
+            case GameStatus.Playing:
+                <PlayingRoom @key="@ComponentKey" />
+                break;
+            case GameStatus.Voting:
+                <VotingRoom @key="@ComponentKey" />
+                break;
+            case GameStatus.GuessWord:
+                <GuessWordRoom @key="@ComponentKey" />
+                break;
+            case GameStatus.Finished:
+                <ResultsRoom @key="@PlayerCount" />
+                break;
+        }
+    }
+</div>
+
+@code {
+    [Parameter]
+    public string SessionId { get; set; } = string.Empty;
+
+    [Parameter]
+    public string GameId { get; set; } = string.Empty;
+
+    [SupplyParameterFromQuery(Name = "join")]
+    public string? JoinParam { get; set; }
+
+    private bool IsLoading { get; set; } = true;
+    private string? ErrorMessage { get; set; }
+
+    // Used as @key to force child components to re-render when state changes
+    private int PlayerCount => GameState.CurrentSession?.Players.Count ?? 0;
+    private int MessageCount => GameState.ChatMessages.Count;
+    private string ComponentKey => $"{PlayerCount}-{MessageCount}-{GameState.CurrentPlayerTurn}";
+
+    protected override async Task OnInitializedAsync()
+    {
+        Console.WriteLine($">>> Game.razor OnInitializedAsync: SessionId={SessionId}, GameId={GameId}, JoinParam={JoinParam}");
+
+        // Check if this is a join request via shared link
+        var isJoinRequest = JoinParam == "1";
+
+        // If joining via shared link, redirect to Home with join parameters
+        if (isJoinRequest)
+        {
+            Console.WriteLine(">>> Game.razor: Join request - redirecting to Home");
+            Navigation.NavigateTo($"/?join=1&sessionId={SessionId}&gameId={GameId}");
+            return;
+        }
+
+        // Not a join request - this is a reconnect or direct navigation
+        var savedNickname = await LocalStorage.GetItemAsync<string>("nickname");
+        Console.WriteLine($">>> Game.razor: savedNickname={savedNickname ?? "(null)"}");
+
+        if (string.IsNullOrEmpty(savedNickname))
+        {
+            Console.WriteLine(">>> Game.razor: No nickname, going home");
+            Navigation.NavigateTo("/");
+            return;
+        }
+
+        // Use saved nickname for reconnect
+        GameState.Nickname = savedNickname;
+        Console.WriteLine($">>> Game.razor: Reconnecting with nickname: {savedNickname}");
+
+        // Subscribe to game hub events FIRST before any async operations
+        SubscribeToEvents();
+
+        // Try to reconnect to existing session
+        Console.WriteLine(">>> Game.razor: Calling TryReconnect");
+        await TryReconnect();
+    }
+
+    private async Task TryReconnect()
+    {
+        try
+        {
+            var session = await GameHub.ReconnectAsync(SessionId, GameId, GameState.Nickname!);
+            if (session != null)
+            {
+                GameState.CurrentSession = session;
+                GameState.CurrentGameId = GameId;
+                GameState.GameStatus = session.Status;
+            }
+            else
+            {
+                ErrorMessage = "Session not found or expired";
+            }
+        }
+        catch (Exception ex)
+        {
+            ErrorMessage = $"Failed to reconnect: {ex.Message}";
+        }
+        finally
+        {
+            IsLoading = false;
+        }
+    }
+
+    private void SubscribeToEvents()
+    {
+        Console.WriteLine(">>> Game.razor: SubscribeToEvents called");
+        GameHub.OnPlayerJoined += HandlePlayerJoined;
+        GameHub.OnPlayerLeft += HandlePlayerLeft;
+        GameHub.OnPlayerReconnected += HandlePlayerReconnected;
+        GameHub.OnPlayerDisconnected += HandlePlayerDisconnected;
+        GameHub.OnGameStarted += HandleGameStarted;
+        GameHub.OnTurnChanged += HandleTurnChanged;
+        GameHub.OnWordSubmitted += HandleWordSubmitted;
+        GameHub.OnVotingStarted += HandleVotingStarted;
+        GameHub.OnVoteReceived += HandleVoteReceived;
+        GameHub.OnImpostorMustGuess += HandleImpostorMustGuess;
+        GameHub.OnGameEnded += HandleGameEnded;
+        GameHub.OnNewGameCreated += HandleNewGameCreated;
+        GameHub.OnSessionEnded += HandleSessionEnded;
+        GameHub.OnSyncState += HandleSyncState;
+        GameHub.OnReconnecting += HandleReconnecting;
+        GameHub.OnReconnected += HandleReconnected;
+        GameHub.OnError += HandleError;
+    }
+
+    private void UnsubscribeFromEvents()
+    {
+        GameHub.OnPlayerJoined -= HandlePlayerJoined;
+        GameHub.OnPlayerLeft -= HandlePlayerLeft;
+        GameHub.OnPlayerReconnected -= HandlePlayerReconnected;
+        GameHub.OnPlayerDisconnected -= HandlePlayerDisconnected;
+        GameHub.OnGameStarted -= HandleGameStarted;
+        GameHub.OnTurnChanged -= HandleTurnChanged;
+        GameHub.OnWordSubmitted -= HandleWordSubmitted;
+        GameHub.OnVotingStarted -= HandleVotingStarted;
+        GameHub.OnVoteReceived -= HandleVoteReceived;
+        GameHub.OnImpostorMustGuess -= HandleImpostorMustGuess;
+        GameHub.OnGameEnded -= HandleGameEnded;
+        GameHub.OnNewGameCreated -= HandleNewGameCreated;
+        GameHub.OnSessionEnded -= HandleSessionEnded;
+        GameHub.OnSyncState -= HandleSyncState;
+        GameHub.OnReconnecting -= HandleReconnecting;
+        GameHub.OnReconnected -= HandleReconnected;
+        GameHub.OnError -= HandleError;
+    }
+
+    private void HandlePlayerJoined(Player player)
+    {
+        Console.WriteLine($">>> Game.razor: HandlePlayerJoined called for {player.Nickname}");
+        InvokeAsync(() =>
+        {
+            Console.WriteLine($">>> Game.razor: Adding player {player.Nickname} to session");
+            GameState.CurrentSession?.Players.Add(player);
+            Console.WriteLine($">>> Game.razor: Players count now: {GameState.CurrentSession?.Players.Count}");
+            StateHasChanged();
+        });
+    }
+
+    private void HandlePlayerLeft(string nickname)
+    {
+        InvokeAsync(() =>
+        {
+            var player = GameState.CurrentSession?.Players.FirstOrDefault(p => p.Nickname == nickname);
+            if (player != null)
+            {
+                GameState.CurrentSession?.Players.Remove(player);
+            }
+            StateHasChanged();
+        });
+    }
+
+    private void HandlePlayerReconnected(string nickname)
+    {
+        InvokeAsync(() =>
+        {
+            var player = GameState.CurrentSession?.Players.FirstOrDefault(p => p.Nickname == nickname);
+            if (player != null)
+            {
+                player.IsConnected = true;
+            }
+            StateHasChanged();
+        });
+    }
+
+    private void HandlePlayerDisconnected(string nickname)
+    {
+        InvokeAsync(() =>
+        {
+            var player = GameState.CurrentSession?.Players.FirstOrDefault(p => p.Nickname == nickname);
+            if (player != null)
+            {
+                player.IsConnected = false;
+            }
+            StateHasChanged();
+        });
+    }
+
+    private void HandleGameStarted(GameStartedPayload payload)
+    {
+        InvokeAsync(() =>
+        {
+            GameState.InitializeFromPayload(payload);
+            StateHasChanged();
+        });
+    }
+
+    private void HandleTurnChanged(string currentPlayer, int currentRound, int totalRounds)
+    {
+        InvokeAsync(() =>
+        {
+            StateHasChanged();
+        });
+    }
+
+    private void HandleWordSubmitted(ChatMessage message)
+    {
+        InvokeAsync(() =>
+        {
+            GameState.AddChatMessage(message);
+            GameState.AdvanceTurn();
+            StateHasChanged();
+        });
+    }
+
+    private void HandleVotingStarted()
+    {
+        InvokeAsync(() =>
+        {
+            GameState.GameStatus = GameStatus.Voting;
+            StateHasChanged();
+        });
+    }
+
+    private void HandleVoteReceived(Vote vote)
+    {
+        InvokeAsync(() =>
+        {
+            StateHasChanged();
+        });
+    }
+
+    private void HandleImpostorMustGuess(string impostorNickname)
+    {
+        InvokeAsync(() =>
+        {
+            GameState.GameStatus = GameStatus.GuessWord;
+            StateHasChanged();
+        });
+    }
+
+    private void HandleGameEnded(GameEndedResponse result)
+    {
+        InvokeAsync(() =>
+        {
+            GameState.GameStatus = GameStatus.Finished;
+            GameState.GameResult = result;
+            if (GameState.CurrentSession != null)
+            {
+                GameState.CurrentSession.Players = result.UpdatedPlayers;
+            }
+            StateHasChanged();
+        });
+    }
+
+    private void HandleNewGameCreated(string gameId)
+    {
+        InvokeAsync(() =>
+        {
+            Console.WriteLine($">>> Game.razor: NewGameCreated - gameId={gameId}");
+            // Just update the game ID, don't navigate or clear state
+            // The GameStarted event will arrive right after with the new game data
+            GameState.CurrentGameId = gameId;
+            GameState.ClearGameState(); // Clear only game-specific state, not session
+            StateHasChanged();
+        });
+    }
+
+    private void HandleSessionEnded()
+    {
+        InvokeAsync(() =>
+        {
+            GameState.ClearState();
+            Navigation.NavigateTo("/");
+        });
+    }
+
+    private void HandleSyncState(Session session)
+    {
+        InvokeAsync(() =>
+        {
+            GameState.CurrentSession = session;
+            GameState.GameStatus = session.Status;
+            StateHasChanged();
+        });
+    }
+
+    private void HandleReconnecting()
+    {
+        InvokeAsync(() =>
+        {
+            StateHasChanged();
+        });
+    }
+
+    private void HandleReconnected()
+    {
+        InvokeAsync(() =>
+        {
+            StateHasChanged();
+        });
+    }
+
+    private void HandleError(string message)
+    {
+        InvokeAsync(() =>
+        {
+            ErrorMessage = message;
+            StateHasChanged();
+        });
+    }
+
+    private void GoHome()
+    {
+        GameState.ClearState();
+        Navigation.NavigateTo("/");
+    }
+
+    public void Dispose()
+    {
+        UnsubscribeFromEvents();
+    }
+}

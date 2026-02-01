@@ -1,0 +1,258 @@
+@page "/lobby"
+@inject ILocalStorageService LocalStorage
+@inject NavigationManager Navigation
+@inject IGameStateService GameState
+@inject IGameHubService GameHub
+@implements IDisposable
+
+<PageTitle>Join Match - The Impostor</PageTitle>
+
+<div class="page-content">
+    <!-- Back Button -->
+    <div class="flex items-center mb-4">
+        <button class="btn btn-ghost" @onclick="GoBack">
+            <span class="mr-2">&larr;</span> Back
+        </button>
+    </div>
+
+    <!-- Header with Refresh -->
+    <div class="flex items-center justify-between mb-6">
+        <h1 class="text-2xl font-display text-cyan">JOIN MATCH</h1>
+        <button class="btn btn-ghost btn-sm" @onclick="RefreshGames" disabled="@IsLoading">
+            @if (IsLoading)
+            {
+                <span>Loading...</span>
+            }
+            else
+            {
+                <span>Refresh</span>
+            }
+        </button>
+    </div>
+
+    @if (ErrorMessage != null)
+    {
+        <div class="error-message mb-4">
+            @ErrorMessage
+        </div>
+    }
+
+    @if (IsLoading && OpenGames.Count == 0)
+    {
+        <div class="loading-state">
+            <div class="loading-spinner"></div>
+            <p class="text-muted mt-4">Finding available matches...</p>
+        </div>
+    }
+    else if (OpenGames.Count == 0)
+    {
+        <div class="empty-state">
+            <div class="empty-icon">?</div>
+            <h2 class="text-xl font-display text-white mt-4">No Matches Found</h2>
+            <p class="text-muted mt-2">Be the first to create a match!</p>
+            <button class="btn btn-primary mt-6" @onclick="GoToCreate">
+                CREATE MATCH
+            </button>
+        </div>
+    }
+    else
+    {
+        <div class="games-list">
+            @foreach (var game in OpenGames)
+            {
+                <div class="match-card @(game.IsFull ? "is-full" : "")"
+                     @onclick="() => JoinGame(game)">
+                    <div class="match-header">
+                        <div class="match-creator">
+                            <span class="creator-avatar">@GetInitial(game.CreatorNickname)</span>
+                            <span class="creator-name">@game.GameName</span>
+                        </div>
+                        <div class="match-language">
+                            @GetLanguageFlag(game.Language)
+                        </div>
+                    </div>
+
+                    <div class="match-info">
+                        <div class="match-players @(game.IsFull ? "is-full" : "")">
+                            <span class="player-icon">👥</span>
+                            <span class="player-count">@game.PlayerCountDisplay</span>
+                            @if (game.IsFull)
+                            {
+                                <span class="full-badge">FULL</span>
+                            }
+                        </div>
+                        <div class="match-categories">
+                            @foreach (var category in game.Categories.Take(3))
+                            {
+                                <span class="category-tag">@category</span>
+                            }
+                            @if (game.Categories.Count > 3)
+                            {
+                                <span class="category-more">+@(game.Categories.Count - 3)</span>
+                            }
+                        </div>
+                    </div>
+
+                    @if (!game.IsFull)
+                    {
+                        <div class="match-join">
+                            <span class="join-arrow">&rarr;</span>
+                        </div>
+                    }
+                </div>
+            }
+        </div>
+    }
+
+    @if (IsJoining)
+    {
+        <div class="overlay">
+            <div class="overlay-content">
+                <div class="loading-spinner"></div>
+                <p class="text-white mt-4">Joining match...</p>
+            </div>
+        </div>
+    }
+</div>
+
+@code {
+    private List<OpenGameInfo> OpenGames { get; set; } = new();
+    private bool IsLoading { get; set; } = false;
+    private bool IsJoining { get; set; } = false;
+    private string? ErrorMessage { get; set; }
+    private Timer? _refreshTimer;
+
+    protected override async Task OnInitializedAsync()
+    {
+        // Check if we have a nickname
+        if (string.IsNullOrEmpty(GameState.Nickname))
+        {
+            var savedNickname = await LocalStorage.GetItemAsync<string>("nickname");
+            if (string.IsNullOrEmpty(savedNickname))
+            {
+                Navigation.NavigateTo("/");
+                return;
+            }
+            GameState.Nickname = savedNickname;
+        }
+
+        await LoadGames();
+
+        // Auto-refresh every 10 seconds
+        _refreshTimer = new Timer(async _ =>
+        {
+            await InvokeAsync(async () =>
+            {
+                await LoadGames();
+                StateHasChanged();
+            });
+        }, null, TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(10));
+    }
+
+    private async Task LoadGames()
+    {
+        if (IsLoading) return;
+
+        IsLoading = true;
+        ErrorMessage = null;
+
+        try
+        {
+            OpenGames = await GameHub.GetOpenGamesAsync();
+        }
+        catch (Exception ex)
+        {
+            ErrorMessage = $"Failed to load games: {ex.Message}";
+        }
+        finally
+        {
+            IsLoading = false;
+        }
+    }
+
+    private async Task RefreshGames()
+    {
+        await LoadGames();
+    }
+
+    private async Task JoinGame(OpenGameInfo game)
+    {
+        if (game.IsFull || IsJoining)
+            return;
+
+        IsJoining = true;
+        ErrorMessage = null;
+
+        try
+        {
+            var request = new JoinGameRequest
+            {
+                SessionId = game.SessionId,
+                GameId = game.GameId,
+                Nickname = GameState.Nickname!
+            };
+
+            var response = await GameHub.JoinGameAsync(request);
+
+            if (response.Success)
+            {
+                // Store session info
+                GameState.CurrentSession = response.Session;
+                GameState.CurrentGameId = game.GameId;
+
+                // Save for reconnection
+                await LocalStorage.SetItemAsync("sessionId", game.SessionId);
+                await LocalStorage.SetItemAsync("gameId", game.GameId);
+
+                // Navigate to game
+                Navigation.NavigateTo($"/game/{game.SessionId}/{game.GameId}");
+            }
+            else
+            {
+                ErrorMessage = response.Error ?? "Failed to join match";
+            }
+        }
+        catch (Exception ex)
+        {
+            ErrorMessage = $"Connection error: {ex.Message}";
+        }
+        finally
+        {
+            IsJoining = false;
+        }
+    }
+
+    private string GetInitial(string nickname)
+    {
+        return string.IsNullOrEmpty(nickname) ? "?" : nickname[0].ToString().ToUpper();
+    }
+
+    private string GetLanguageFlag(string language)
+    {
+        return language.ToLower() switch
+        {
+            "en" => "🇬🇧",
+            "it" => "🇮🇹",
+            "es" => "🇪🇸",
+            "fr" => "🇫🇷",
+            "de" => "🇩🇪",
+            "pt" => "🇵🇹",
+            _ => "🌍"
+        };
+    }
+
+    private void GoBack()
+    {
+        Navigation.NavigateTo("/");
+    }
+
+    private void GoToCreate()
+    {
+        Navigation.NavigateTo("/create");
+    }
+
+    public void Dispose()
+    {
+        _refreshTimer?.Dispose();
+    }
+}

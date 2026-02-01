@@ -1,0 +1,314 @@
+@page "/create"
+@inject ILocalStorageService LocalStorage
+@inject NavigationManager Navigation
+@inject IGameStateService GameState
+@inject IGameHubService GameHub
+
+<PageTitle>Create Match - The Impostor</PageTitle>
+
+<div class="page-content">
+    <!-- Back Button -->
+    <div class="flex items-center mb-4">
+        <button class="btn btn-ghost" @onclick="GoBack">
+            <span class="mr-2">&larr;</span> Back
+        </button>
+    </div>
+
+    <!-- Header -->
+    <h1 class="text-2xl font-display text-cyan mb-6">CREATE MATCH</h1>
+
+    <!-- Language Selection -->
+    <div class="card mb-4">
+        <div class="card-header">LANGUAGE</div>
+        <p class="text-muted text-sm px-4">Word Language</p>
+        <div class="language-grid">
+            @foreach (var lang in Languages)
+            {
+                <div class="language-option @(SelectedLanguage == lang.Code ? "is-selected" : "")"
+                     @onclick="() => SelectedLanguage = lang.Code">
+                    <img src="https://flagcdn.com/w40/@(lang.CountryCode).png"
+                         srcset="https://flagcdn.com/w80/@(lang.CountryCode).png 2x"
+                         width="40" height="30"
+                         alt="@lang.Name"
+                         class="language-flag-img" />
+                </div>
+            }
+        </div>
+    </div>
+
+    <!-- Game Settings -->
+    <div class="card mb-4">
+        <div class="card-header">Game Settings</div>
+
+        <!-- Max Players -->
+        <div class="toggle">
+            <span class="toggle-label">Max Players: @MaxPlayers</span>
+            <div class="number-selector">
+                @foreach (var num in PlayerOptions)
+                {
+                    <div class="number-option @(MaxPlayers == num ? "is-selected" : "")"
+                         @onclick="() => MaxPlayers = num">
+                        @num
+                    </div>
+                }
+            </div>
+        </div>
+
+        <!-- Rounds -->
+        <div class="toggle">
+            <span class="toggle-label">Rounds: @(IsInfinite ? "∞" : NumberOfRounds.ToString())</span>
+            <div class="number-selector">
+                @foreach (var round in RoundOptions)
+                {
+                    <div class="number-option @(GetRoundSelected(round) ? "is-selected" : "")"
+                         @onclick="() => SetRounds(round)">
+                        @(round == 0 ? "∞" : round.ToString())
+                    </div>
+                }
+            </div>
+        </div>
+    </div>
+
+    <!-- Impostor Options -->
+    <div class="card mb-4">
+        <div class="card-header">Impostor Options</div>
+
+        <div class="toggle">
+            <span class="toggle-label">Impostor can go first</span>
+            <div class="toggle-switch @(ImpostorCanBeFirst ? "is-on" : "")"
+                 @onclick="() => ImpostorCanBeFirst = !ImpostorCanBeFirst"></div>
+        </div>
+
+        <div class="toggle">
+            <span class="toggle-label">Impostor sees hint word</span>
+            <div class="toggle-switch @(ImpostorSeesHint ? "is-on" : "")"
+                 @onclick="() => ImpostorSeesHint = !ImpostorSeesHint"></div>
+        </div>
+    </div>
+
+    <!-- Categories -->
+    <div class="card mb-6">
+        <div class="card-header">
+            Categories
+            <span class="text-sm text-muted ml-2">(@SelectedCategories.Count selected)</span>
+        </div>
+        <div class="categories-grid">
+            @foreach (var category in Categories.Default)
+            {
+                <div class="category-chip @(SelectedCategories.Contains(category) ? "is-selected" : "")"
+                     @onclick="() => ToggleCategory(category)">
+                    @category
+                </div>
+            }
+        </div>
+        @if (SelectedCategories.Count < Categories.MinSelection)
+        {
+            <small class="text-red text-sm mt-2">
+                Select at least @Categories.MinSelection category
+            </small>
+        }
+    </div>
+
+    <!-- Create Button -->
+    <button class="btn btn-primary btn-full"
+            disabled="@(!IsFormValid || IsCreating)"
+            @onclick="HandleCreateMatch">
+        @if (IsCreating)
+        {
+            <span>CREATING...</span>
+        }
+        else
+        {
+            <span>CREATE MATCH</span>
+        }
+    </button>
+
+    @if (!string.IsNullOrEmpty(ErrorMessage))
+    {
+        <div class="error-message mt-4">
+            @ErrorMessage
+        </div>
+    }
+</div>
+
+@code {
+    private record LanguageOption(string Code, string CountryCode, string Name);
+
+    private static readonly LanguageOption[] Languages = new[]
+    {
+        new LanguageOption("en", "gb", "English"),
+        new LanguageOption("it", "it", "Italiano"),
+        new LanguageOption("es", "es", "Espanol"),
+        new LanguageOption("fr", "fr", "Francais"),
+        new LanguageOption("pt", "br", "Portugues"),
+        new LanguageOption("de", "de", "Deutsch")
+    };
+
+    private static readonly int[] PlayerOptions = { 3, 4, 5, 6, 7, 8 };
+    private static readonly int[] RoundOptions = { 1, 2, 3, 5, 0 }; // 0 = infinite
+
+    private string SelectedLanguage { get; set; } = "en";
+    private int MaxPlayers { get; set; } = 6;
+    private int NumberOfRounds { get; set; } = 5;
+    private bool IsInfinite { get; set; } = false;
+    private bool ImpostorCanBeFirst { get; set; } = false;
+    private bool ImpostorSeesHint { get; set; } = true;
+    private HashSet<string> SelectedCategories { get; set; } = new();
+    private bool IsCreating { get; set; } = false;
+    private string? ErrorMessage { get; set; }
+
+    private bool IsFormValid =>
+        SelectedCategories.Count >= Categories.MinSelection &&
+        SelectedCategories.Count <= Categories.MaxSelection;
+
+    protected override async Task OnInitializedAsync()
+    {
+        // Check if we have a nickname
+        if (string.IsNullOrEmpty(GameState.Nickname))
+        {
+            var savedNickname = await LocalStorage.GetItemAsync<string>("nickname");
+            if (string.IsNullOrEmpty(savedNickname))
+            {
+                Navigation.NavigateTo("/");
+                return;
+            }
+            GameState.Nickname = savedNickname;
+        }
+
+        // Load saved settings
+        var savedMaxPlayers = await LocalStorage.GetItemAsync<int?>("maxPlayers");
+        if (savedMaxPlayers.HasValue)
+        {
+            MaxPlayers = savedMaxPlayers.Value;
+        }
+
+        var savedImpostorFirst = await LocalStorage.GetItemAsync<bool?>("impostorFirst");
+        if (savedImpostorFirst.HasValue)
+        {
+            ImpostorCanBeFirst = savedImpostorFirst.Value;
+        }
+
+        var savedImpostorHint = await LocalStorage.GetItemAsync<bool?>("impostorHint");
+        if (savedImpostorHint.HasValue)
+        {
+            ImpostorSeesHint = savedImpostorHint.Value;
+        }
+
+        var savedLanguage = await LocalStorage.GetItemAsync<string>("language");
+        if (!string.IsNullOrEmpty(savedLanguage))
+        {
+            SelectedLanguage = savedLanguage;
+        }
+
+        var savedCategories = await LocalStorage.GetItemAsync<List<string>>("categories");
+        if (savedCategories != null && savedCategories.Count > 0)
+        {
+            SelectedCategories = new HashSet<string>(savedCategories);
+        }
+        else
+        {
+            // Default: select first 5 categories
+            SelectedCategories = new HashSet<string>(Categories.Default.Take(5));
+        }
+    }
+
+    private bool GetRoundSelected(int round)
+    {
+        if (round == 0)
+            return IsInfinite;
+        return !IsInfinite && NumberOfRounds == round;
+    }
+
+    private void SetRounds(int round)
+    {
+        if (round == 0)
+        {
+            IsInfinite = true;
+        }
+        else
+        {
+            IsInfinite = false;
+            NumberOfRounds = round;
+        }
+    }
+
+    private void ToggleCategory(string category)
+    {
+        if (SelectedCategories.Contains(category))
+        {
+            SelectedCategories.Remove(category);
+        }
+        else if (SelectedCategories.Count < Categories.MaxSelection)
+        {
+            SelectedCategories.Add(category);
+        }
+    }
+
+    private void GoBack()
+    {
+        Navigation.NavigateTo("/");
+    }
+
+    private async Task HandleCreateMatch()
+    {
+        if (!IsFormValid || IsCreating)
+            return;
+
+        IsCreating = true;
+        ErrorMessage = null;
+
+        try
+        {
+            // Save settings
+            await LocalStorage.SetItemAsync("maxPlayers", MaxPlayers);
+            await LocalStorage.SetItemAsync("impostorFirst", ImpostorCanBeFirst);
+            await LocalStorage.SetItemAsync("impostorHint", ImpostorSeesHint);
+            await LocalStorage.SetItemAsync("language", SelectedLanguage);
+            await LocalStorage.SetItemAsync("categories", SelectedCategories.ToList());
+
+            // Create game request
+            var request = new CreateGameRequest
+            {
+                Nickname = GameState.Nickname!,
+                Settings = new GameSettings
+                {
+                    MaxPlayers = MaxPlayers,
+                    NumberOfRounds = NumberOfRounds,
+                    IsInfinite = IsInfinite,
+                    ImpostorCanBeFirst = ImpostorCanBeFirst,
+                    ImpostorSeesHint = ImpostorSeesHint,
+                    Categories = SelectedCategories.ToList(),
+                    Language = SelectedLanguage
+                }
+            };
+
+            var response = await GameHub.CreateGameAsync(request);
+
+            if (response.Success)
+            {
+                // Store session info
+                GameState.CurrentSession = response.Session;
+                GameState.CurrentGameId = response.GameId;
+
+                // Save for reconnection
+                await LocalStorage.SetItemAsync("sessionId", response.Session!.SessionId);
+                await LocalStorage.SetItemAsync("gameId", response.GameId);
+
+                // Navigate to game waiting room
+                Navigation.NavigateTo($"/game/{response.Session.SessionId}/{response.GameId}");
+            }
+            else
+            {
+                ErrorMessage = response.Error ?? "Failed to create match";
+            }
+        }
+        catch (Exception ex)
+        {
+            ErrorMessage = $"Connection error: {ex.Message}";
+        }
+        finally
+        {
+            IsCreating = false;
+        }
+    }
+}

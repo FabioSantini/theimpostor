@@ -1,0 +1,173 @@
+@inject IGameStateService GameState
+@inject IGameHubService GameHub
+@inject NavigationManager Navigation
+
+<div class="game-container">
+    <!-- Result Header -->
+    <div class="result-header @(DidWin ? "is-winner" : "is-loser")">
+        @if (DidWin)
+        {
+            <div class="result-icon">🏆</div>
+            <h1 class="text-3xl font-display text-gold">VICTORY!</h1>
+        }
+        else
+        {
+            <div class="result-icon">💀</div>
+            <h1 class="text-3xl font-display text-red">DEFEAT</h1>
+        }
+    </div>
+
+    <!-- Game Summary -->
+    <div class="result-summary">
+        <div class="summary-item">
+            <span class="summary-label">Secret Word</span>
+            <span class="summary-value text-cyan">@GameResult?.SecretWord</span>
+        </div>
+        <div class="summary-item">
+            <span class="summary-label">Impostor</span>
+            <span class="summary-value text-red">@GameResult?.ImpostorNickname</span>
+        </div>
+        @if (GameResult?.ImpostorGuess != null)
+        {
+            <div class="summary-item">
+                <span class="summary-label">Impostor Guessed</span>
+                <span class="summary-value @(GameResult.ImpostorGuessedCorrectly == true ? "text-green" : "text-red")">
+                    @GameResult.ImpostorGuess
+                    @(GameResult.ImpostorGuessedCorrectly == true ? "✓" : "✗")
+                </span>
+            </div>
+        }
+    </div>
+
+    <!-- Result Explanation -->
+    <div class="result-reason">
+        @GameResult?.Reason
+    </div>
+
+    <!-- Scoreboard -->
+    <div class="card mb-6">
+        <div class="card-header">Scoreboard</div>
+        <div class="scoreboard">
+            @foreach (var player in GetSortedPlayers())
+            {
+                <div class="score-row @(player.Nickname == GameState.Nickname ? "is-me" : "")">
+                    <div class="score-rank">@(GetSortedPlayers().ToList().IndexOf(player) + 1)</div>
+                    <div class="score-player">
+                        <div class="player-avatar-sm @GetAvatarColor(player.Nickname)">
+                            @GetInitial(player.Nickname)
+                        </div>
+                        <span class="player-name">
+                            @player.Nickname
+                            @if (player.Nickname == GameResult?.ImpostorNickname)
+                            {
+                                <span class="impostor-badge-sm">IMP</span>
+                            }
+                        </span>
+                    </div>
+                    <div class="score-stats">
+                        <span class="score-wins">@player.Wins W</span>
+                        <span class="score-losses">@player.Losses L</span>
+                    </div>
+                </div>
+            }
+        </div>
+    </div>
+
+    <!-- Action Buttons -->
+    <div class="result-actions">
+        @if (GameState.IsCreator)
+        {
+            <button class="btn btn-primary btn-full mb-3"
+                    disabled="@IsStartingNew"
+                    @onclick="StartNewGame">
+                @if (IsStartingNew)
+                {
+                    <span>STARTING...</span>
+                }
+                else
+                {
+                    <span>PLAY AGAIN</span>
+                }
+            </button>
+        }
+        else
+        {
+            <div class="waiting-message mb-3">
+                <div class="loading-spinner-sm"></div>
+                <span class="text-muted ml-3">Waiting for host to start next game...</span>
+            </div>
+        }
+        <button class="btn btn-secondary btn-full" @onclick="LeaveGame">
+            LEAVE SESSION
+        </button>
+    </div>
+</div>
+
+@code {
+    private bool IsStartingNew { get; set; } = false;
+
+    private GameEndedResponse? GameResult => GameState.GameResult;
+
+    private bool DidWin
+    {
+        get
+        {
+            if (GameResult == null) return false;
+            var wasImpostor = GameState.IsImpostor;
+            var impostorWon = GameResult.Winner == "impostor";
+            return wasImpostor == impostorWon;
+        }
+    }
+
+    private IEnumerable<Player> GetSortedPlayers()
+    {
+        return (GameState.CurrentSession?.Players ?? new List<Player>())
+            .OrderByDescending(p => p.Wins)
+            .ThenBy(p => p.Losses);
+    }
+
+    private string GetInitial(string nickname)
+    {
+        return string.IsNullOrEmpty(nickname) ? "?" : nickname[0].ToString().ToUpper();
+    }
+
+    private string GetAvatarColor(string nickname)
+    {
+        var colors = new[] { "bg-blue", "bg-green", "bg-yellow", "bg-red", "bg-purple", "bg-pink" };
+        var hash = nickname.GetHashCode();
+        return colors[Math.Abs(hash) % colors.Length];
+    }
+
+    private async Task StartNewGame()
+    {
+        if (!GameState.IsCreator || IsStartingNew) return;
+
+        IsStartingNew = true;
+
+        try
+        {
+            await GameHub.StartNewGameAsync(GameState.CurrentSession!.SessionId);
+            // Navigation will happen via OnNewGameStarted event
+        }
+        catch
+        {
+            IsStartingNew = false;
+        }
+    }
+
+    private async Task LeaveGame()
+    {
+        try
+        {
+            await GameHub.LeaveGameAsync(
+                GameState.CurrentSession!.SessionId,
+                GameState.Nickname!);
+        }
+        catch { /* Ignore leave errors */ }
+        finally
+        {
+            GameState.ClearState();
+            Navigation.NavigateTo("/");
+        }
+    }
+}

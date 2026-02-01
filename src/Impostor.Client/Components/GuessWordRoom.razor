@@ -1,0 +1,129 @@
+@inject IGameStateService GameState
+@inject IGameHubService GameHub
+
+<div class="game-container">
+    <!-- Header -->
+    <div class="game-header-center">
+        <h1 class="text-2xl font-display text-red">IMPOSTOR CAUGHT!</h1>
+    </div>
+
+    @if (GameState.IsImpostor)
+    {
+        <!-- Impostor View: Guess the Word -->
+        <div class="caught-card impostor-view">
+            <div class="caught-icon">🎯</div>
+            <h2 class="text-xl text-white mt-4">You were caught!</h2>
+            <p class="text-muted mt-2">But you have one chance to win - guess the secret word!</p>
+        </div>
+
+        <!-- Word Hints (Chat History) -->
+        <div class="card mb-4">
+            <div class="card-header">Clues from the game</div>
+            <div class="chat-review">
+                @foreach (var message in GameState.ChatMessages)
+                {
+                    <div class="chat-review-item">
+                        <span class="review-name">@message.Nickname:</span>
+                        <span class="review-word">@message.Word</span>
+                    </div>
+                }
+            </div>
+        </div>
+
+        <!-- Guess Input -->
+        <div class="guess-section">
+            <label class="input-label mb-2">Your guess:</label>
+            <div class="input-row">
+                <input type="text"
+                       class="input-field flex-1"
+                       placeholder="Enter the secret word..."
+                       @bind="GuessInput"
+                       @bind:event="oninput"
+                       @onkeypress="HandleKeyPress"
+                       disabled="@IsGuessing"
+                       maxlength="@GameRules.MaxWordLength" />
+                <button class="btn btn-primary"
+                        disabled="@(!CanGuess || IsGuessing)"
+                        @onclick="SubmitGuess">
+                    @if (IsGuessing)
+                    {
+                        <span class="loading-spinner-sm"></span>
+                    }
+                    else
+                    {
+                        <span>GUESS</span>
+                    }
+                </button>
+            </div>
+        </div>
+    }
+    else
+    {
+        <!-- Player View: Waiting for Impostor -->
+        <div class="caught-card player-view">
+            <div class="caught-icon">👀</div>
+            <h2 class="text-xl text-white mt-4">The impostor was caught!</h2>
+            <p class="text-muted mt-2">Now they must guess the secret word...</p>
+        </div>
+
+        <!-- Secret Word Reminder -->
+        <div class="secret-card mb-4">
+            <div class="secret-label">THE SECRET WORD WAS</div>
+            <div class="secret-word">@GameState.SecretWord</div>
+        </div>
+
+        <!-- Waiting Message -->
+        <div class="waiting-message">
+            <div class="loading-spinner-sm"></div>
+            <span class="text-muted ml-3">Waiting for impostor to guess...</span>
+        </div>
+    }
+
+    @if (!string.IsNullOrEmpty(ErrorMessage))
+    {
+        <div class="error-message mt-4">@ErrorMessage</div>
+    }
+</div>
+
+@code {
+    private string GuessInput { get; set; } = "";
+    private bool IsGuessing { get; set; } = false;
+    private string? ErrorMessage { get; set; }
+
+    private bool CanGuess => !string.IsNullOrWhiteSpace(GuessInput) && GuessInput.Length >= 1;
+
+    private async Task SubmitGuess()
+    {
+        if (!CanGuess || IsGuessing) return;
+
+        IsGuessing = true;
+        ErrorMessage = null;
+
+        try
+        {
+            var request = new GuessWordRequest
+            {
+                SessionId = GameState.CurrentSession!.SessionId,
+                GameId = GameState.CurrentGameId!,
+                Nickname = GameState.Nickname!,
+                GuessedWord = GuessInput.Trim()
+            };
+
+            await GameHub.GuessWordAsync(request);
+            // Result will come via OnGameEnded event
+        }
+        catch (Exception ex)
+        {
+            ErrorMessage = ex.Message;
+            IsGuessing = false;
+        }
+    }
+
+    private async Task HandleKeyPress(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" && CanGuess && !IsGuessing)
+        {
+            await SubmitGuess();
+        }
+    }
+}

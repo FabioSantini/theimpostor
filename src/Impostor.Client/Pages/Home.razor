@@ -1,0 +1,220 @@
+@page "/"
+@inject ILocalStorageService LocalStorage
+@inject NavigationManager Navigation
+@inject IGameStateService GameState
+@inject IGameHubService GameHub
+
+<PageTitle>The Impostor</PageTitle>
+
+<div class="page-content">
+    <!-- Logo -->
+    <div class="logo-container">
+        <img src="images/logo.jpg" alt="Wordplay Impostor" class="logo-image" />
+    </div>
+
+    @if (IsJoinMode)
+    {
+        <p class="text-muted text-center mb-4">You've been invited to join a game!</p>
+    }
+
+    <!-- Nickname Input -->
+    <div class="input-group">
+        <label class="input-label">Nickname:</label>
+        <input type="text"
+               class="input-field @(IsNicknameValid ? "" : "is-invalid")"
+               placeholder="Enter your nickname"
+               @bind="Nickname"
+               @bind:event="oninput"
+               @onkeypress="HandleKeyPress"
+               maxlength="@GameRules.MaxNicknameLength" />
+        @if (!string.IsNullOrWhiteSpace(Nickname) && !IsNicknameValid)
+        {
+            <small class="text-red text-sm mt-1">
+                Nickname must be @GameRules.MinNicknameLength-@GameRules.MaxNicknameLength characters
+            </small>
+        }
+    </div>
+
+    <!-- Action Buttons -->
+    <div class="flex flex-col gap-2 mt-4">
+        <button class="btn btn-primary btn-full"
+                disabled="@(!IsNicknameValid || IsJoinMode)"
+                @onclick="GoToCreateMatch">
+            CREATE MATCH
+        </button>
+
+        <button class="btn btn-secondary btn-full"
+                disabled="@(!IsNicknameValid || IsJoining)"
+                @onclick="HandleJoinMatch">
+            @if (IsJoining)
+            {
+                <span class="loading-spinner-sm mr-2"></span>
+                <span>JOINING...</span>
+            }
+            else
+            {
+                <span>JOIN MATCH</span>
+            }
+        </button>
+    </div>
+
+    @if (!string.IsNullOrEmpty(JoinError))
+    {
+        <div class="error-message mt-4">@JoinError</div>
+    }
+
+    <!-- How to Play -->
+    <div class="card mt-4">
+        <div class="card-header">HOW TO PLAY</div>
+        <div class="how-to-play-content">
+            <p class="intro-text">The goal is simple: find the Impostor, or trick the group!</p>
+
+            <div class="step">
+                <h4>1. Get Your Word</h4>
+                <p>At the start of each round, everyone receives a <strong>Secret Word</strong> (e.g., "PIZZA"). One player, however, is the <strong>Impostor</strong> and receives a different <strong>Hint</strong> (e.g., "4 LEGS") or no word at all.</p>
+            </div>
+
+            <div class="step">
+                <h4>2. Describe It</h4>
+                <p>Players take turns sending a single word in the chat to describe the Secret Word.</p>
+                <p><strong>Players:</strong> Give clues that others will understand, but don't make it too obvious for the Impostor!</p>
+                <p><strong>Impostor:</strong> Blend in! Try to guess the Secret Word from the others' clues and fake your description.</p>
+            </div>
+
+            <div class="step">
+                <h4>3. The Vote</h4>
+                <p>After the rounds, everyone votes on who they think is the Impostor.</p>
+                <p>If the group catches the Impostor, they have one last chance to win by guessing the Secret Word.</p>
+                <p>If the Impostor isn't caught, the <strong>Impostor wins!</strong></p>
+            </div>
+
+            <div class="tips">
+                <h4>Quick Tips</h4>
+                <p><strong>Be Strategic:</strong> Too easy, and the Impostor wins. Too hard, and you'll look suspicious!</p>
+                <p><strong>Watch the Chat:</strong> Look for players whose words don't quite fit the vibe.</p>
+            </div>
+        </div>
+    </div>
+</div>
+
+@code {
+    [SupplyParameterFromQuery(Name = "join")]
+    public string? JoinParam { get; set; }
+
+    [SupplyParameterFromQuery(Name = "sessionId")]
+    public string? SessionId { get; set; }
+
+    [SupplyParameterFromQuery(Name = "gameId")]
+    public string? GameId { get; set; }
+
+    private string Nickname { get; set; } = "";
+    private bool IsJoining { get; set; } = false;
+    private string? JoinError { get; set; }
+
+    private bool IsJoinMode => JoinParam == "1" && !string.IsNullOrEmpty(SessionId) && !string.IsNullOrEmpty(GameId);
+
+    private bool IsNicknameValid =>
+        !string.IsNullOrWhiteSpace(Nickname) &&
+        Nickname.Length >= GameRules.MinNicknameLength &&
+        Nickname.Length <= GameRules.MaxNicknameLength;
+
+    protected override async Task OnInitializedAsync()
+    {
+        // Load saved nickname from local storage (but don't pre-fill in join mode)
+        if (!IsJoinMode)
+        {
+            var savedNickname = await LocalStorage.GetItemAsync<string>("nickname");
+            if (!string.IsNullOrWhiteSpace(savedNickname))
+            {
+                Nickname = savedNickname;
+            }
+        }
+    }
+
+    private async Task SaveNickname()
+    {
+        await LocalStorage.SetItemAsync("nickname", Nickname);
+        GameState.Nickname = Nickname;
+    }
+
+    private async Task GoToCreateMatch()
+    {
+        await SaveNickname();
+        Navigation.NavigateTo("/create");
+    }
+
+    private async Task HandleJoinMatch()
+    {
+        if (IsJoinMode)
+        {
+            await JoinGameDirectly();
+        }
+        else
+        {
+            await GoToLobby();
+        }
+    }
+
+    private async Task GoToLobby()
+    {
+        await SaveNickname();
+        Navigation.NavigateTo("/lobby");
+    }
+
+    private async Task JoinGameDirectly()
+    {
+        if (!IsNicknameValid || IsJoining) return;
+
+        IsJoining = true;
+        JoinError = null;
+
+        try
+        {
+            await LocalStorage.SetItemAsync("nickname", Nickname);
+            GameState.Nickname = Nickname;
+
+            var joinRequest = new JoinGameRequest
+            {
+                SessionId = SessionId!,
+                GameId = GameId!,
+                Nickname = Nickname
+            };
+
+            Console.WriteLine($">>> Home.JoinGameDirectly: Calling JoinGameAsync...");
+            var response = await GameHub.JoinGameAsync(joinRequest);
+            Console.WriteLine($">>> Home.JoinGameDirectly: Response - Success={response.Success}, Error={response.Error}");
+
+            if (response.Success && response.Session != null)
+            {
+                Console.WriteLine($">>> Home.JoinGameDirectly: Joined! Players: [{string.Join(", ", response.Session.Players.Select(p => p.Nickname))}]");
+                GameState.CurrentSession = response.Session;
+                GameState.CurrentGameId = GameId;
+                GameState.GameStatus = response.Session.Status;
+
+                Console.WriteLine($">>> Home.JoinGameDirectly: Navigating to /game/{SessionId}/{GameId}");
+                Navigation.NavigateTo($"/game/{SessionId}/{GameId}", forceLoad: true);
+            }
+            else
+            {
+                Console.WriteLine($">>> Home.JoinGameDirectly: Failed - {response.Error}");
+                JoinError = response.Error ?? "Failed to join game";
+            }
+        }
+        catch (Exception ex)
+        {
+            JoinError = $"Error: {ex.Message}";
+        }
+        finally
+        {
+            IsJoining = false;
+        }
+    }
+
+    private async Task HandleKeyPress(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" && IsNicknameValid && !IsJoining)
+        {
+            await HandleJoinMatch();
+        }
+    }
+}

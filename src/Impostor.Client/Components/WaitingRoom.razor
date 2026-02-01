@@ -1,0 +1,220 @@
+@inject IGameStateService GameState
+@inject IGameHubService GameHub
+@inject NavigationManager Navigation
+@inject IJSRuntime JS
+
+<div class="game-container">
+    <!-- Header -->
+    <div class="game-header">
+        <button class="btn btn-ghost btn-sm" @onclick="LeaveGame">
+            <span class="mr-1">&larr;</span> Leave
+        </button>
+        <div class="session-code">
+            <span class="text-muted text-sm">Session:</span>
+            <span class="code-value">@GetShortCode()</span>
+        </div>
+    </div>
+
+    <!-- Title -->
+    <h1 class="text-2xl font-display text-cyan text-center mb-6">WAITING ROOM</h1>
+
+    <!-- Players List -->
+    <div class="card mb-4">
+        <div class="card-header">
+            Players (@GameState.CurrentSession?.Players.Count / @GameState.CurrentSession?.Settings.MaxPlayers)
+        </div>
+        <div class="player-list">
+            @foreach (var player in GameState.CurrentSession?.Players ?? new List<Player>())
+            {
+                <div class="player-item @(player.IsConnected ? "" : "is-disconnected")">
+                    <div class="player-avatar-sm @GetAvatarColor(player.Nickname)">
+                        @GetInitial(player.Nickname)
+                    </div>
+                    <div class="player-info">
+                        <span class="player-name">
+                            @player.Nickname
+                            @if (player.IsCreator)
+                            {
+                                <span class="crown-badge">👑</span>
+                            }
+                        </span>
+                        @if (!player.IsConnected)
+                        {
+                            <span class="text-muted text-sm">Disconnected</span>
+                        }
+                    </div>
+                    <div class="player-stats">
+                        <span class="stat-wins">@player.Wins W</span>
+                        <span class="stat-losses">@player.Losses L</span>
+                    </div>
+                </div>
+            }
+        </div>
+    </div>
+
+    <!-- Share Button -->
+    <div class="share-section mb-4">
+        <button class="btn btn-secondary btn-full" @onclick="ShareGameLink">
+            <span class="mr-2">📤</span> INVITE FRIENDS
+        </button>
+        @if (ShowCopiedMessage)
+        {
+            <div class="copied-message text-green text-sm text-center mt-2">Link copied to clipboard!</div>
+        }
+    </div>
+
+    <!-- Game Settings Preview -->
+    <div class="card mb-6">
+        <div class="card-header">Game Settings</div>
+        <div class="settings-preview">
+            <div class="setting-row">
+                <span class="setting-label">Language</span>
+                <span class="setting-value">@GetLanguageFlag(GameState.CurrentSession?.Settings.Language ?? "en")</span>
+            </div>
+            <div class="setting-row">
+                <span class="setting-label">Rounds</span>
+                <span class="setting-value">@(GameState.CurrentSession?.Settings.IsInfinite == true ? "∞" : GameState.CurrentSession?.Settings.NumberOfRounds.ToString())</span>
+            </div>
+            <div class="setting-row">
+                <span class="setting-label">Categories</span>
+                <span class="setting-value">@(GameState.CurrentSession?.Settings.Categories.Count ?? 0)</span>
+            </div>
+        </div>
+    </div>
+
+    <!-- Start Button (Creator Only) -->
+    @if (GameState.IsCreator)
+    {
+        <button class="btn btn-primary btn-full"
+                disabled="@(!CanStart || IsStarting)"
+                @onclick="StartGame">
+            @if (IsStarting)
+            {
+                <span>STARTING...</span>
+            }
+            else if (!CanStart)
+            {
+                <span>NEED @(3 - (GameState.CurrentSession?.Players.Count ?? 0)) MORE PLAYERS</span>
+            }
+            else
+            {
+                <span>START GAME</span>
+            }
+        </button>
+    }
+    else
+    {
+        <div class="waiting-message">
+            <div class="loading-spinner-sm"></div>
+            <span class="text-muted ml-3">Waiting for host to start...</span>
+        </div>
+    }
+
+    @if (!string.IsNullOrEmpty(ErrorMessage))
+    {
+        <div class="error-message mt-4">@ErrorMessage</div>
+    }
+</div>
+
+@code {
+    private bool IsStarting { get; set; } = false;
+    private string? ErrorMessage { get; set; }
+    private bool ShowCopiedMessage { get; set; } = false;
+
+    private bool CanStart => (GameState.CurrentSession?.Players.Count ?? 0) >= 3;
+
+    private string GetShortCode()
+    {
+        var sessionId = GameState.CurrentSession?.SessionId ?? "";
+        return sessionId.Length > 6 ? sessionId[..6].ToUpper() : sessionId.ToUpper();
+    }
+
+    private string GetInitial(string nickname)
+    {
+        return string.IsNullOrEmpty(nickname) ? "?" : nickname[0].ToString().ToUpper();
+    }
+
+    private string GetAvatarColor(string nickname)
+    {
+        var colors = new[] { "bg-blue", "bg-green", "bg-yellow", "bg-red", "bg-purple", "bg-pink" };
+        var hash = nickname.GetHashCode();
+        return colors[Math.Abs(hash) % colors.Length];
+    }
+
+    private string GetLanguageFlag(string language)
+    {
+        return language.ToLower() switch
+        {
+            "en" => "🇬🇧",
+            "it" => "🇮🇹",
+            "es" => "🇪🇸",
+            "fr" => "🇫🇷",
+            "de" => "🇩🇪",
+            "pt" => "🇵🇹",
+            _ => "🌍"
+        };
+    }
+
+    private async Task StartGame()
+    {
+        if (!CanStart || IsStarting) return;
+
+        IsStarting = true;
+        ErrorMessage = null;
+
+        try
+        {
+            await GameHub.StartGameAsync(GameState.CurrentSession!.SessionId);
+        }
+        catch (Exception ex)
+        {
+            ErrorMessage = ex.Message;
+        }
+        finally
+        {
+            IsStarting = false;
+        }
+    }
+
+    private async Task LeaveGame()
+    {
+        try
+        {
+            await GameHub.LeaveGameAsync(
+                GameState.CurrentSession!.SessionId,
+                GameState.Nickname!);
+        }
+        catch { /* Ignore leave errors */ }
+        finally
+        {
+            GameState.ClearState();
+            Navigation.NavigateTo("/");
+        }
+    }
+
+    private async Task ShareGameLink()
+    {
+        var sessionId = GameState.CurrentSession?.SessionId ?? "";
+        var gameId = GameState.CurrentGameId ?? "";
+        var shareUrl = $"{Navigation.BaseUri}game/{sessionId}/{gameId}?join=1";
+
+        var success = await JS.InvokeAsync<bool>(
+            "shareGameLink",
+            "Join The Impostor!",
+            $"Join my game on The Impostor! 🎭",
+            shareUrl);
+
+        // Show "copied" message if share dialog wasn't available (fallback to clipboard)
+        var canShare = await JS.InvokeAsync<bool>("canShare");
+        if (success && !canShare)
+        {
+            ShowCopiedMessage = true;
+            StateHasChanged();
+
+            // Hide message after 3 seconds
+            await Task.Delay(3000);
+            ShowCopiedMessage = false;
+            StateHasChanged();
+        }
+    }
+}
