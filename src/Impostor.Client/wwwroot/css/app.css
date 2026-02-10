@@ -1731,6 +1731,47 @@ h1, h2, h3, h4, h5, h6 {
     color: var(--red);
 }
 
+/* AI Player Styles */
+.ai-badge {
+    margin-left: var(--space-1);
+}
+
+.ai-difficulty {
+    margin-left: var(--space-1);
+    font-weight: normal;
+}
+
+.ai-controls {
+    padding: var(--space-3);
+    border-top: 1px solid var(--border-default);
+}
+
+.ai-add-section {
+    display: flex;
+    gap: var(--space-2);
+    align-items: center;
+}
+
+.ai-add-section select {
+    flex: 1;
+    padding: var(--space-2) var(--space-3);
+    background: var(--bg-input);
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-md);
+    color: var(--text-white);
+    font-size: 0.875rem;
+}
+
+.ai-add-section select:focus {
+    outline: none;
+    border-color: var(--cyan);
+}
+
+.btn-xs {
+    padding: var(--space-1) var(--space-2);
+    font-size: 0.75rem;
+}
+
 /* Settings Preview */
 .settings-preview {
     padding: var(--space-3);

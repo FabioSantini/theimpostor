@@ -1,5 +1,6 @@
 using Impostor.Shared.DTOs.Requests;
 using Impostor.Shared.DTOs.Responses;
+using Impostor.Shared.Enums;
 using Impostor.Shared.Models;
 
 namespace Impostor.Shared.Hub;
@@ -90,6 +91,20 @@ public interface IGameHubServer
     /// </summary>
     /// <returns>The current session state if reconnection is successful, null otherwise.</returns>
     Task<Session?> Reconnect(string sessionId, string gameId, string nickname);
+
+    #endregion
+
+    #region AI Players
+
+    /// <summary>
+    /// Adds an AI player to the session (creator only).
+    /// </summary>
+    Task<Player?> AddAIPlayer(string sessionId, AIDifficulty difficulty);
+
+    /// <summary>
+    /// Removes an AI player from the session (creator only).
+    /// </summary>
+    Task<bool> RemoveAIPlayer(string sessionId, string nickname);
 
     #endregion
 }

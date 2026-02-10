@@ -31,6 +31,16 @@ public interface IGameHubClient
     /// </summary>
     Task PlayerDisconnected(string nickname);
 
+    /// <summary>
+    /// Called when an AI player is added to the session.
+    /// </summary>
+    Task AIPlayerAdded(Player player);
+
+    /// <summary>
+    /// Called when an AI player is removed from the session.
+    /// </summary>
+    Task AIPlayerRemoved(string nickname);
+
     #endregion
 
     #region Game Events

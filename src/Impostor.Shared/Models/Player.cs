@@ -1,3 +1,5 @@
+using Impostor.Shared.Enums;
+
 namespace Impostor.Shared.Models;
 
 /// <summary>
@@ -39,4 +41,14 @@ public class Player
     /// Last activity timestamp (for disconnect detection).
     /// </summary>
     public DateTime LastSeenAt { get; set; } = DateTime.UtcNow;
+
+    /// <summary>
+    /// Whether this player is controlled by AI.
+    /// </summary>
+    public bool IsAI { get; set; } = false;
+
+    /// <summary>
+    /// AI difficulty level (only applicable if IsAI is true).
+    /// </summary>
+    public AIDifficulty? Difficulty { get; set; }
 }

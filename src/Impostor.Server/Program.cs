@@ -26,6 +26,10 @@ builder.Services.AddSingleton<IStorageService, StorageService>();
 builder.Services.AddSingleton<IOpenAIService, OpenAIService>();
 builder.Services.AddSingleton<IGameService, GameService>();
 
+// AI Player services
+builder.Services.AddSingleton<IAIPlayerService, AIPlayerService>();
+builder.Services.AddSingleton<IAIOrchestrator, AIOrchestrator>();
+
 // SignalR - Use Azure SignalR Service if connection string is provided
 var signalRConnectionString = builder.Configuration["Azure:SignalRConnectionString"];
 

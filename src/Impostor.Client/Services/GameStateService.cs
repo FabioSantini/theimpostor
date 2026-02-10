@@ -9,7 +9,7 @@ namespace Impostor.Client.Services;
 /// </summary>
 public class GameStateService : IGameStateService
 {
-    private int _currentTurnIndex;
+    private string? _currentPlayerNickname;
 
     public string? Nickname { get; set; }
     public Session? CurrentSession { get; set; }
@@ -27,10 +27,7 @@ public class GameStateService : IGameStateService
     public WordValidationResponse? LastValidation { get; set; }
     public GameEndedResponse? GameResult { get; set; }
 
-    public string? CurrentPlayerTurn =>
-        TurnOrder.Count > 0 && _currentTurnIndex < TurnOrder.Count
-            ? TurnOrder[_currentTurnIndex]
-            : null;
+    public string? CurrentPlayerTurn => _currentPlayerNickname;
 
     public bool IsMyTurn =>
         !string.IsNullOrEmpty(Nickname) &&
@@ -64,7 +61,7 @@ public class GameStateService : IGameStateService
         IsInfinite = false;
         LastValidation = null;
         GameResult = null;
-        _currentTurnIndex = 0;
+        _currentPlayerNickname = null;
 
         NotifyStateChanged();
     }
@@ -80,7 +77,8 @@ public class GameStateService : IGameStateService
         Language = payload.Language;
         GameStatus = GameStatus.Playing;
         CurrentRound = 1;
-        _currentTurnIndex = 0;
+        // First player in turn order starts
+        _currentPlayerNickname = TurnOrder.Count > 0 ? TurnOrder[0] : null;
         ChatMessages.Clear();
 
         NotifyStateChanged();
@@ -94,15 +92,28 @@ public class GameStateService : IGameStateService
 
     public void AdvanceTurn()
     {
-        _currentTurnIndex++;
+        // Find current index and advance
+        var currentIndex = TurnOrder.IndexOf(_currentPlayerNickname ?? "");
+        if (currentIndex < 0) currentIndex = 0;
+
+        currentIndex++;
 
         // Check if we completed a round
-        if (_currentTurnIndex >= TurnOrder.Count)
+        if (currentIndex >= TurnOrder.Count)
         {
-            _currentTurnIndex = 0;
+            currentIndex = 0;
             CurrentRound++;
         }
 
+        _currentPlayerNickname = TurnOrder.Count > currentIndex ? TurnOrder[currentIndex] : null;
+
+        NotifyStateChanged();
+    }
+
+    public void SetCurrentTurn(string playerNickname, int round)
+    {
+        _currentPlayerNickname = playerNickname;
+        CurrentRound = round;
         NotifyStateChanged();
     }
 

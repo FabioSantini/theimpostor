@@ -14,15 +14,17 @@ namespace Impostor.Server.Hubs;
 public class GameHub : Hub<IGameHubClient>, IGameHubServer
 {
     private readonly IGameService _gameService;
+    private readonly IAIOrchestrator _aiOrchestrator;
     private readonly ILogger<GameHub> _logger;
 
     // Maps ConnectionId -> (SessionId, Nickname)
     private static readonly Dictionary<string, (string SessionId, string Nickname)> _connections = new();
     private static readonly object _lock = new();
 
-    public GameHub(IGameService gameService, ILogger<GameHub> logger)
+    public GameHub(IGameService gameService, IAIOrchestrator aiOrchestrator, ILogger<GameHub> logger)
     {
         _gameService = gameService;
+        _aiOrchestrator = aiOrchestrator;
         _logger = logger;
     }
 
@@ -234,6 +236,27 @@ public class GameHub : Hub<IGameHubClient>, IGameHubServer
                 game.CurrentPlayerNickname,
                 game.CurrentRound,
                 session.Settings.NumberOfRounds);
+
+            // Trigger AI turn if first player is AI
+            await _aiOrchestrator.ProcessAITurnIfNeededAsync(sessionId, async (msg) =>
+            {
+                await Clients.Group(groupName).WordSubmitted(msg);
+                // Check if we need to broadcast turn change or voting
+                var s = await _gameService.GetSessionAsync(sessionId);
+                var g = s?.CurrentGame;
+                if (g != null)
+                {
+                    if (g.Status == GameStatus.Voting)
+                    {
+                        await Clients.Group(groupName).VotingStarted();
+                        await ProcessAIVotingAsync(sessionId, groupName);
+                    }
+                    else if (g.CurrentPlayerNickname != null)
+                    {
+                        await Clients.Group(groupName).TurnChanged(g.CurrentPlayerNickname, g.CurrentRound, s!.Settings.NumberOfRounds);
+                    }
+                }
+            });
         }
 
         _logger.LogInformation("Game started: Session={SessionId}", sessionId);
@@ -253,9 +276,8 @@ public class GameHub : Hub<IGameHubClient>, IGameHubServer
 
         if (message.IsValid)
         {
-            // Broadcast to OTHERS only - caller will handle their own state from the return value
-            // This prevents race condition where SignalR events fire before method returns
-            await Clients.OthersInGroup(groupName).WordSubmitted(message);
+            // Broadcast to ALL including caller - server is single source of truth
+            await Clients.Group(groupName).WordSubmitted(message);
 
             var game = session.CurrentGame;
             if (game != null)
@@ -264,14 +286,38 @@ public class GameHub : Hub<IGameHubClient>, IGameHubServer
                 {
                     // Rounds complete, start voting
                     await Clients.Group(groupName).VotingStarted();
+
+                    // Trigger AI voting
+                    await ProcessAIVotingAsync(request.SessionId, groupName);
                 }
                 else if (game.CurrentPlayerNickname != null)
                 {
-                    // Next turn - broadcast to others, caller knows from response
-                    await Clients.OthersInGroup(groupName).TurnChanged(
+                    // Next turn - broadcast to all
+                    await Clients.Group(groupName).TurnChanged(
                         game.CurrentPlayerNickname,
                         game.CurrentRound,
                         session.Settings.NumberOfRounds);
+
+                    // Trigger AI turn if next player is AI
+                    await _aiOrchestrator.ProcessAITurnIfNeededAsync(request.SessionId, async (msg) =>
+                    {
+                        await Clients.Group(groupName).WordSubmitted(msg);
+                        // Check for turn change or voting after AI submits
+                        var s = await _gameService.GetSessionAsync(request.SessionId);
+                        var g = s?.CurrentGame;
+                        if (g != null)
+                        {
+                            if (g.Status == GameStatus.Voting)
+                            {
+                                await Clients.Group(groupName).VotingStarted();
+                                await ProcessAIVotingAsync(request.SessionId, groupName);
+                            }
+                            else if (g.CurrentPlayerNickname != null)
+                            {
+                                await Clients.Group(groupName).TurnChanged(g.CurrentPlayerNickname, g.CurrentRound, s!.Settings.NumberOfRounds);
+                            }
+                        }
+                    });
                 }
             }
         }
@@ -326,6 +372,9 @@ public class GameHub : Hub<IGameHubClient>, IGameHubServer
         var groupName = GetGroupName(sessionId);
         await Clients.Group(groupName).VotingStarted();
 
+        // Trigger AI voting
+        await ProcessAIVotingAsync(sessionId, groupName);
+
         _logger.LogInformation("Creator {Nickname} ended rounds and started voting in session {SessionId}",
             nickname, sessionId);
     }
@@ -372,6 +421,9 @@ public class GameHub : Hub<IGameHubClient>, IGameHubServer
                     }
 
                     await Clients.Group(groupName).ImpostorMustGuess(mostVoted);
+
+                    // Trigger AI guess if impostor is AI
+                    await ProcessAIGuessAsync(request.SessionId, groupName);
                 }
                 else
                 {
@@ -471,6 +523,26 @@ public class GameHub : Hub<IGameHubClient>, IGameHubServer
                 game.CurrentPlayerNickname,
                 game.CurrentRound,
                 updatedSession.Settings.NumberOfRounds);
+
+            // Trigger AI turn if first player is AI
+            await _aiOrchestrator.ProcessAITurnIfNeededAsync(sessionId, async (msg) =>
+            {
+                await Clients.Group(groupName).WordSubmitted(msg);
+                var s = await _gameService.GetSessionAsync(sessionId);
+                var g = s?.CurrentGame;
+                if (g != null)
+                {
+                    if (g.Status == GameStatus.Voting)
+                    {
+                        await Clients.Group(groupName).VotingStarted();
+                        await ProcessAIVotingAsync(sessionId, groupName);
+                    }
+                    else if (g.CurrentPlayerNickname != null)
+                    {
+                        await Clients.Group(groupName).TurnChanged(g.CurrentPlayerNickname, g.CurrentRound, s!.Settings.NumberOfRounds);
+                    }
+                }
+            });
         }
 
         _logger.LogInformation("New game auto-started in session {SessionId}", sessionId);
@@ -513,6 +585,74 @@ public class GameHub : Hub<IGameHubClient>, IGameHubServer
 
     #endregion
 
+    #region AI Players
+
+    public async Task<Player?> AddAIPlayer(string sessionId, AIDifficulty difficulty)
+    {
+        var nickname = GetNicknameFromConnection();
+        if (nickname == null)
+        {
+            await Clients.Caller.Error("Not connected to a game");
+            return null;
+        }
+
+        // Verify requester is the creator
+        var session = await _gameService.GetSessionAsync(sessionId);
+        if (session == null || session.CreatorNickname != nickname)
+        {
+            await Clients.Caller.Error("Only the creator can add AI players");
+            return null;
+        }
+
+        var aiPlayer = await _gameService.AddAIPlayerAsync(sessionId, difficulty);
+        if (aiPlayer == null)
+        {
+            await Clients.Caller.Error("Cannot add AI player");
+            return null;
+        }
+
+        var groupName = GetGroupName(sessionId);
+        await Clients.Group(groupName).AIPlayerAdded(aiPlayer);
+
+        _logger.LogInformation("AI player {Nickname} added to session {SessionId}", aiPlayer.Nickname, sessionId);
+
+        return aiPlayer;
+    }
+
+    public async Task<bool> RemoveAIPlayer(string sessionId, string aiNickname)
+    {
+        var nickname = GetNicknameFromConnection();
+        if (nickname == null)
+        {
+            await Clients.Caller.Error("Not connected to a game");
+            return false;
+        }
+
+        // Verify requester is the creator
+        var session = await _gameService.GetSessionAsync(sessionId);
+        if (session == null || session.CreatorNickname != nickname)
+        {
+            await Clients.Caller.Error("Only the creator can remove AI players");
+            return false;
+        }
+
+        var result = await _gameService.RemoveAIPlayerAsync(sessionId, aiNickname);
+        if (!result)
+        {
+            await Clients.Caller.Error("Cannot remove AI player");
+            return false;
+        }
+
+        var groupName = GetGroupName(sessionId);
+        await Clients.Group(groupName).AIPlayerRemoved(aiNickname);
+
+        _logger.LogInformation("AI player {Nickname} removed from session {SessionId}", aiNickname, sessionId);
+
+        return true;
+    }
+
+    #endregion
+
     #region Helpers
 
     private string GetBaseUrl()
@@ -548,6 +688,83 @@ public class GameHub : Hub<IGameHubClient>, IGameHubServer
             }
         }
         return null;
+    }
+
+    /// <summary>
+    /// Processes AI voting and handles the result if all votes are in.
+    /// </summary>
+    private async Task ProcessAIVotingAsync(string sessionId, string groupName)
+    {
+        await _aiOrchestrator.ProcessAIVotesAsync(sessionId, async (vote) =>
+        {
+            await Clients.Group(groupName).VoteReceived(vote);
+        });
+
+        // Check if all votes are in after AI voting
+        var session = await _gameService.GetSessionAsync(sessionId);
+        var game = session?.CurrentGame;
+        if (game == null) return;
+
+        var allPlayers = session!.Players.Count;
+        var votesIn = game.Votes.Count;
+
+        if (votesIn >= allPlayers)
+        {
+            // Calculate result
+            var voteResult = await _gameService.CalculateVoteResultAsync(sessionId);
+
+            if (voteResult != null)
+            {
+                var (_, mostVoted, voteCount, isImpostor) = voteResult.Value;
+
+                if (isImpostor)
+                {
+                    // Impostor was caught - they must guess the word
+                    game.Status = GameStatus.GuessWord;
+                    session.Status = GameStatus.GuessWord;
+                    await _gameService.UpdateSessionAsync(session);
+
+                    await Clients.Group(groupName).ImpostorMustGuess(mostVoted);
+
+                    // Process AI guess if impostor is AI
+                    await ProcessAIGuessAsync(sessionId, groupName);
+                }
+                else
+                {
+                    // Impostor was not caught - they win
+                    await Clients.Group(groupName).ImpostorNotCaught(mostVoted);
+                    await EndGameWithImpostorWin(session, mostVoted, voteCount, groupName);
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Processes AI impostor's word guess if needed.
+    /// </summary>
+    private async Task ProcessAIGuessAsync(string sessionId, string groupName)
+    {
+        var guess = await _aiOrchestrator.ProcessAIGuessIfNeededAsync(sessionId);
+        if (guess == null) return;
+
+        // Get session to submit guess
+        var session = await _gameService.GetSessionAsync(sessionId);
+        var game = session?.CurrentGame;
+        if (game == null || game.ImpostorNickname == null) return;
+
+        var request = new GuessWordRequest
+        {
+            SessionId = sessionId,
+            GameId = game.GameId,
+            Nickname = game.ImpostorNickname,
+            GuessedWord = guess
+        };
+
+        var result = await _gameService.GuessWordAsync(request);
+        if (result != null)
+        {
+            await Clients.Group(groupName).GameEnded(result.Value.Result);
+        }
     }
 
     #endregion

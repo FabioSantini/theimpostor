@@ -1,6 +1,7 @@
 @inject IGameStateService GameState
 @inject IGameHubService GameHub
 @inject IJSRuntime JS
+@implements IDisposable
 
 <div class="game-container">
     <!-- Header with Round Info -->
@@ -139,6 +140,21 @@
 
     private bool CanSubmit => !string.IsNullOrWhiteSpace(WordInput) && WordInput.Length >= 1;
 
+    protected override void OnInitialized()
+    {
+        GameState.OnStateChanged += HandleStateChanged;
+    }
+
+    private void HandleStateChanged()
+    {
+        InvokeAsync(StateHasChanged);
+    }
+
+    public void Dispose()
+    {
+        GameState.OnStateChanged -= HandleStateChanged;
+    }
+
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         // Auto-scroll chat when new messages arrive
@@ -168,24 +184,14 @@
 
             var response = await GameHub.SubmitWordAsync(request);
 
-            // Set validation FIRST so it shows before any state change
+            // Set validation feedback
             GameState.LastValidation = response;
 
             if (response.IsValid)
             {
-                // Word accepted - add message to chat and advance turn locally
-                // (Server broadcasts to others, we handle our own state)
-                var chatMessage = new ChatMessage
-                {
-                    Nickname = GameState.Nickname!,
-                    Word = request.Word,
-                    IsValid = true,
-                    Explanation = response.Explanation
-                };
-                GameState.AddChatMessage(chatMessage);
-                GameState.AdvanceTurn();
-
-                // Clear input
+                // Word accepted - clear input
+                // Chat message and turn advancement handled by server events
+                // (WordSubmitted and TurnChanged)
                 WordInput = "";
             }
             // If invalid, keep input so player can modify

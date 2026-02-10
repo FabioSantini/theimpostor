@@ -638,4 +638,109 @@ public class GameService : IGameService
     }
 
     #endregion
+
+    #region AI Players
+
+    public async Task<Player?> AddAIPlayerAsync(string sessionId, AIDifficulty difficulty)
+    {
+        var session = await _storage.GetSessionAsync(sessionId);
+        if (session == null)
+        {
+            _logger.LogWarning("AddAIPlayer: Session {SessionId} not found", sessionId);
+            return null;
+        }
+
+        // Only allow in waiting state
+        if (session.Status != GameStatus.Waiting)
+        {
+            _logger.LogWarning("AddAIPlayer: Session {SessionId} is not in waiting state", sessionId);
+            return null;
+        }
+
+        // Check max players
+        if (session.Players.Count >= session.Settings.MaxPlayers)
+        {
+            _logger.LogWarning("AddAIPlayer: Session {SessionId} is full", sessionId);
+            return null;
+        }
+
+        // Generate unique AI name
+        var aiName = GenerateAIName(session.Players);
+
+        var aiPlayer = new Player
+        {
+            Nickname = aiName,
+            IsCreator = false,
+            IsConnected = true, // AI is always "connected"
+            IsAI = true,
+            Difficulty = difficulty,
+            JoinedAt = DateTime.UtcNow,
+            LastSeenAt = DateTime.UtcNow
+        };
+
+        session.Players.Add(aiPlayer);
+        await _storage.UpdateSessionAsync(session);
+
+        _logger.LogInformation(
+            "Added AI player {Nickname} ({Difficulty}) to session {SessionId}",
+            aiName, difficulty, sessionId);
+
+        return aiPlayer;
+    }
+
+    public async Task<bool> RemoveAIPlayerAsync(string sessionId, string nickname)
+    {
+        var session = await _storage.GetSessionAsync(sessionId);
+        if (session == null)
+        {
+            _logger.LogWarning("RemoveAIPlayer: Session {SessionId} not found", sessionId);
+            return false;
+        }
+
+        // Only allow in waiting state
+        if (session.Status != GameStatus.Waiting)
+        {
+            _logger.LogWarning("RemoveAIPlayer: Session {SessionId} is not in waiting state", sessionId);
+            return false;
+        }
+
+        var aiPlayer = session.Players.FirstOrDefault(p => p.Nickname == nickname && p.IsAI);
+        if (aiPlayer == null)
+        {
+            _logger.LogWarning("RemoveAIPlayer: AI player {Nickname} not found in session {SessionId}", nickname, sessionId);
+            return false;
+        }
+
+        session.Players.Remove(aiPlayer);
+        await _storage.UpdateSessionAsync(session);
+
+        _logger.LogInformation(
+            "Removed AI player {Nickname} from session {SessionId}",
+            nickname, sessionId);
+
+        return true;
+    }
+
+    private static readonly string[] AINamePrefixes = { "Bot", "AI", "Robo", "Cyber" };
+
+    private string GenerateAIName(List<Player> existingPlayers)
+    {
+        var existingNames = existingPlayers.Select(p => p.Nickname).ToHashSet();
+
+        for (int i = 1; i <= 99; i++)
+        {
+            var prefix = AINamePrefixes[_random.Next(AINamePrefixes.Length)];
+            var name = $"{prefix}_{i}";
+
+            if (!existingNames.Contains(name))
+            {
+                return name;
+            }
+        }
+
+        // Fallback with timestamp
+        return $"Bot_{DateTime.UtcNow.Ticks % 10000}";
+    }
+
+    #endregion
 }

@@ -125,6 +125,11 @@ public interface IGameStateService
     void AdvanceTurn();
 
     /// <summary>
+    /// Set the current turn from server (source of truth).
+    /// </summary>
+    void SetCurrentTurn(string playerNickname, int round);
+
+    /// <summary>
     /// Event fired when state changes.
     /// </summary>
     event Action? OnStateChanged;

@@ -1,5 +1,6 @@
 using Impostor.Shared.DTOs.Requests;
 using Impostor.Shared.DTOs.Responses;
+using Impostor.Shared.Enums;
 using Impostor.Shared.Models;
 
 namespace Impostor.Client.Services;
@@ -37,12 +38,16 @@ public interface IGameHubService : IAsyncDisposable
     Task<List<OpenGameInfo>> GetOpenGamesAsync();
     Task<Session?> ReconnectAsync(string sessionId, string gameId, string nickname);
     Task EndRoundsAndVoteAsync(string sessionId);
+    Task<Player?> AddAIPlayerAsync(string sessionId, AIDifficulty difficulty);
+    Task<bool> RemoveAIPlayerAsync(string sessionId, string nickname);
 
     // Player Events
     event Action<Player>? OnPlayerJoined;
     event Action<string>? OnPlayerLeft;
     event Action<string>? OnPlayerReconnected;
     event Action<string>? OnPlayerDisconnected;
+    event Action<Player>? OnAIPlayerAdded;
+    event Action<string>? OnAIPlayerRemoved;
 
     // Game Events
     event Action<GameStartedPayload>? OnGameStarted;

@@ -1,5 +1,6 @@
 using Impostor.Shared.DTOs.Requests;
 using Impostor.Shared.DTOs.Responses;
+using Impostor.Shared.Enums;
 using Impostor.Shared.Hub;
 using Impostor.Shared.Models;
 using Microsoft.AspNetCore.Components;
@@ -23,6 +24,8 @@ public class GameHubService : IGameHubService
     public event Action<string>? OnPlayerLeft;
     public event Action<string>? OnPlayerReconnected;
     public event Action<string>? OnPlayerDisconnected;
+    public event Action<Player>? OnAIPlayerAdded;
+    public event Action<string>? OnAIPlayerRemoved;
     public event Action<GameStartedPayload>? OnGameStarted;
     public event Action<string, int, int>? OnTurnChanged;
     public event Action<ChatMessage>? OnWordSubmitted;
@@ -89,6 +92,18 @@ public class GameHubService : IGameHubService
         {
             _logger.LogInformation("Player disconnected: {Nickname}", nickname);
             OnPlayerDisconnected?.Invoke(nickname);
+        });
+
+        _hubConnection.On<Player>(nameof(IGameHubClient.AIPlayerAdded), player =>
+        {
+            _logger.LogInformation("AI player added: {Nickname}", player.Nickname);
+            OnAIPlayerAdded?.Invoke(player);
+        });
+
+        _hubConnection.On<string>(nameof(IGameHubClient.AIPlayerRemoved), nickname =>
+        {
+            _logger.LogInformation("AI player removed: {Nickname}", nickname);
+            OnAIPlayerRemoved?.Invoke(nickname);
         });
 
         // Game events
@@ -307,6 +322,20 @@ public class GameHubService : IGameHubService
         await EnsureConnected();
         await _hubConnection.InvokeAsync(
             nameof(IGameHubServer.EndRoundsAndVote), sessionId);
+    }
+
+    public async Task<Player?> AddAIPlayerAsync(string sessionId, AIDifficulty difficulty)
+    {
+        await EnsureConnected();
+        return await _hubConnection.InvokeAsync<Player?>(
+            nameof(IGameHubServer.AddAIPlayer), sessionId, difficulty);
+    }
+
+    public async Task<bool> RemoveAIPlayerAsync(string sessionId, string nickname)
+    {
+        await EnsureConnected();
+        return await _hubConnection.InvokeAsync<bool>(
+            nameof(IGameHubServer.RemoveAIPlayer), sessionId, nickname);
     }
 
     private async Task EnsureConnected()

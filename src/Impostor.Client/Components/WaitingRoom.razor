@@ -1,3 +1,4 @@
+@using Impostor.Shared.Enums
 @inject IGameStateService GameState
 @inject IGameHubService GameHub
 @inject NavigationManager Navigation
@@ -37,19 +38,53 @@
                             {
                                 <span class="crown-badge">👑</span>
                             }
+                            @if (player.IsAI)
+                            {
+                                <span class="ai-badge" title="AI Player">🤖</span>
+                                <span class="ai-difficulty text-muted text-sm">@GetDifficultyLabel(player.Difficulty)</span>
+                            }
                         </span>
-                        @if (!player.IsConnected)
+                        @if (!player.IsConnected && !player.IsAI)
                         {
                             <span class="text-muted text-sm">Disconnected</span>
                         }
                     </div>
                     <div class="player-stats">
-                        <span class="stat-wins">@player.Wins W</span>
-                        <span class="stat-losses">@player.Losses L</span>
+                        @if (player.IsAI && GameState.IsCreator)
+                        {
+                            <button class="btn btn-ghost btn-xs text-red" @onclick="() => RemoveAIPlayer(player.Nickname)" title="Remove AI">✕</button>
+                        }
+                        else
+                        {
+                            <span class="stat-wins">@player.Wins W</span>
+                            <span class="stat-losses">@player.Losses L</span>
+                        }
                     </div>
                 </div>
             }
         </div>
+        @if (GameState.IsCreator && CanAddMorePlayers)
+        {
+            <div class="ai-controls">
+                <div class="ai-add-section">
+                    <select @bind="SelectedAIDifficulty" class="form-control form-control-sm">
+                        <option value="@AIDifficulty.Easy">Easy</option>
+                        <option value="@AIDifficulty.Medium">Medium</option>
+                        <option value="@AIDifficulty.Hard">Hard</option>
+                    </select>
+                    <button class="btn btn-secondary btn-sm" @onclick="AddAIPlayer" disabled="@IsAddingAI">
+                        @if (IsAddingAI)
+                        {
+                            <span>Adding...</span>
+                        }
+                        else
+                        {
+                            <span>+ Add AI Player</span>
+                        }
+                    </button>
+                </div>
+            </div>
+        }
     </div>
 
     <!-- Share Button -->
@@ -118,10 +153,14 @@
 
 @code {
     private bool IsStarting { get; set; } = false;
+    private bool IsAddingAI { get; set; } = false;
     private string? ErrorMessage { get; set; }
     private bool ShowCopiedMessage { get; set; } = false;
+    private AIDifficulty SelectedAIDifficulty { get; set; } = AIDifficulty.Medium;
 
     private bool CanStart => (GameState.CurrentSession?.Players.Count ?? 0) >= 3;
+    private bool CanAddMorePlayers => (GameState.CurrentSession?.Players.Count ?? 0) < (GameState.CurrentSession?.Settings.MaxPlayers ?? 8);
+    private int HumanPlayerCount => GameState.CurrentSession?.Players.Count(p => !p.IsAI) ?? 0;
 
     private string GetShortCode()
     {
@@ -216,5 +255,51 @@
             ShowCopiedMessage = false;
             StateHasChanged();
         }
+    }
+
+    private async Task AddAIPlayer()
+    {
+        if (IsAddingAI || !CanAddMorePlayers) return;
+
+        IsAddingAI = true;
+        ErrorMessage = null;
+
+        try
+        {
+            await GameHub.AddAIPlayerAsync(GameState.CurrentSession!.SessionId, SelectedAIDifficulty);
+        }
+        catch (Exception ex)
+        {
+            ErrorMessage = ex.Message;
+        }
+        finally
+        {
+            IsAddingAI = false;
+        }
+    }
+
+    private async Task RemoveAIPlayer(string nickname)
+    {
+        ErrorMessage = null;
+
+        try
+        {
+            await GameHub.RemoveAIPlayerAsync(GameState.CurrentSession!.SessionId, nickname);
+        }
+        catch (Exception ex)
+        {
+            ErrorMessage = ex.Message;
+        }
+    }
+
+    private string GetDifficultyLabel(AIDifficulty? difficulty)
+    {
+        return difficulty switch
+        {
+            AIDifficulty.Easy => "Easy",
+            AIDifficulty.Medium => "Medium",
+            AIDifficulty.Hard => "Hard",
+            _ => "Unknown"
+        };
     }
 }

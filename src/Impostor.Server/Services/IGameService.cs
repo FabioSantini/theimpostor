@@ -1,5 +1,6 @@
 using Impostor.Shared.DTOs.Requests;
 using Impostor.Shared.DTOs.Responses;
+using Impostor.Shared.Enums;
 using Impostor.Shared.Models;
 
 namespace Impostor.Server.Services;
@@ -101,6 +102,26 @@ public interface IGameService
     /// Updates a session.
     /// </summary>
     Task<Session> UpdateSessionAsync(Session session);
+
+    #endregion
+
+    #region AI Players
+
+    /// <summary>
+    /// Adds an AI player to the session.
+    /// </summary>
+    /// <param name="sessionId">The session ID.</param>
+    /// <param name="difficulty">The AI difficulty level.</param>
+    /// <returns>The created AI player, or null if failed.</returns>
+    Task<Player?> AddAIPlayerAsync(string sessionId, AIDifficulty difficulty);
+
+    /// <summary>
+    /// Removes an AI player from the session.
+    /// </summary>
+    /// <param name="sessionId">The session ID.</param>
+    /// <param name="nickname">The AI player's nickname.</param>
+    /// <returns>True if removed successfully.</returns>
+    Task<bool> RemoveAIPlayerAsync(string sessionId, string nickname);
 
     #endregion
 }

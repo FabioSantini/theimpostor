@@ -30,13 +30,13 @@
                 <WaitingRoom @key="@PlayerCount" />
                 break;
             case GameStatus.Playing:
-                <PlayingRoom @key="@ComponentKey" />
+                <PlayingRoom />
                 break;
             case GameStatus.Voting:
-                <VotingRoom @key="@ComponentKey" />
+                <VotingRoom />
                 break;
             case GameStatus.GuessWord:
-                <GuessWordRoom @key="@ComponentKey" />
+                <GuessWordRoom />
                 break;
             case GameStatus.Finished:
                 <ResultsRoom @key="@PlayerCount" />
@@ -58,10 +58,8 @@
     private bool IsLoading { get; set; } = true;
     private string? ErrorMessage { get; set; }
 
-    // Used as @key to force child components to re-render when state changes
+    // Used as @key for components that need to re-render when players change
     private int PlayerCount => GameState.CurrentSession?.Players.Count ?? 0;
-    private int MessageCount => GameState.ChatMessages.Count;
-    private string ComponentKey => $"{PlayerCount}-{MessageCount}-{GameState.CurrentPlayerTurn}";
 
     protected override async Task OnInitializedAsync()
     {
@@ -134,6 +132,8 @@
         GameHub.OnPlayerLeft += HandlePlayerLeft;
         GameHub.OnPlayerReconnected += HandlePlayerReconnected;
         GameHub.OnPlayerDisconnected += HandlePlayerDisconnected;
+        GameHub.OnAIPlayerAdded += HandleAIPlayerAdded;
+        GameHub.OnAIPlayerRemoved += HandleAIPlayerRemoved;
         GameHub.OnGameStarted += HandleGameStarted;
         GameHub.OnTurnChanged += HandleTurnChanged;
         GameHub.OnWordSubmitted += HandleWordSubmitted;
@@ -155,6 +155,8 @@
         GameHub.OnPlayerLeft -= HandlePlayerLeft;
         GameHub.OnPlayerReconnected -= HandlePlayerReconnected;
         GameHub.OnPlayerDisconnected -= HandlePlayerDisconnected;
+        GameHub.OnAIPlayerAdded -= HandleAIPlayerAdded;
+        GameHub.OnAIPlayerRemoved -= HandleAIPlayerRemoved;
         GameHub.OnGameStarted -= HandleGameStarted;
         GameHub.OnTurnChanged -= HandleTurnChanged;
         GameHub.OnWordSubmitted -= HandleWordSubmitted;
@@ -221,6 +223,30 @@
         });
     }
 
+    private void HandleAIPlayerAdded(Player player)
+    {
+        InvokeAsync(() =>
+        {
+            Console.WriteLine($">>> Game.razor: AI player added: {player.Nickname}");
+            GameState.CurrentSession?.Players.Add(player);
+            StateHasChanged();
+        });
+    }
+
+    private void HandleAIPlayerRemoved(string nickname)
+    {
+        InvokeAsync(() =>
+        {
+            Console.WriteLine($">>> Game.razor: AI player removed: {nickname}");
+            var player = GameState.CurrentSession?.Players.FirstOrDefault(p => p.Nickname == nickname);
+            if (player != null)
+            {
+                GameState.CurrentSession?.Players.Remove(player);
+            }
+            StateHasChanged();
+        });
+    }
+
     private void HandleGameStarted(GameStartedPayload payload)
     {
         InvokeAsync(() =>
@@ -234,6 +260,8 @@
     {
         InvokeAsync(() =>
         {
+            // Use server's turn info as source of truth
+            GameState.SetCurrentTurn(currentPlayer, currentRound);
             StateHasChanged();
         });
     }
@@ -242,8 +270,19 @@
     {
         InvokeAsync(() =>
         {
+            // If this is our own message, show validation feedback immediately
+            // (before TurnChanged events arrive)
+            if (message.Nickname == GameState.Nickname)
+            {
+                GameState.LastValidation = new WordValidationResponse
+                {
+                    IsValid = message.IsValid,
+                    Explanation = message.Explanation
+                };
+            }
+
+            // Add the message - turn is handled by TurnChanged event
             GameState.AddChatMessage(message);
-            GameState.AdvanceTurn();
             StateHasChanged();
         });
     }
